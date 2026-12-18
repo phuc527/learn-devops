@@ -14,13 +14,15 @@ sequenceDiagram
   actor B as Bếp
   actor P as Phục vụ
 
+  P->>API: POST /tables/B05/sessions (mở bàn)
+  API-->>P: qrToken (in/hiện QR cho khách)
   K->>W: quét QR bàn B05
-  W->>API: GET /menu?session=qr_token
+  W->>API: GET /menu
   API->>DB: menu_items WHERE is_available
   API-->>W: menu
 
   K->>W: 2 phở (ít hành), 1 trà đá, Gửi
-  W->>API: POST /orders/items (Idempotency-Key)
+  W->>API: POST /orders {qrToken, items} (Idempotency-Key từ D19)
   API->>DB: 1 transaction: order_items SENT + tickets theo trạm + outbox
   API->>MQ: outbox relay publish station.hot, station.bar
   API->>RT: Redis pub order.updated
@@ -37,7 +39,7 @@ sequenceDiagram
 
   opt Gọi thêm món
     K->>W: thêm 1 nem, Gửi
-    W->>API: POST /orders/items (key mới), vào order đang OPEN
+    W->>API: POST /orders (cùng qrToken), vào order đang OPEN
   end
 
   opt Hết món
@@ -172,22 +174,23 @@ erDiagram
 ```
 
 Ràng buộc quan trọng (thành SQL ở D2):
+
 - Mỗi bàn chỉ có **1 session đang mở**: `CREATE UNIQUE INDEX ... ON table_sessions(table_id) WHERE closed_at IS NULL`.
 - Mỗi session có **1 order**: `orders.session_id UNIQUE`.
 - Tiền lưu `int` (VND không có số lẻ), không dùng float.
 
 ## 4. Ánh xạ Docker
 
-| Service | Image gốc | Stateful? | Public port? | Volume? | Scale > 1? |
-|---|---|---|---|---|---|
-| nginx | `nginx:alpine` | Không | **Có** 80/443 | cert (W6) | 1 (cổng vào) |
-| web | build → `nginx:alpine` | Không | Không | Không | Có |
-| order-api | `node:22-alpine` | Không | Không | Không | Có |
-| kitchen-worker | `node:22-alpine` | Không | Không | Không | **Có** (chia ticket) |
-| realtime-gw | `node:22-alpine` | Không (kết nối WS tạm) | Không | Không | Có, nhờ Redis pub/sub |
-| postgres | `postgres:16-alpine` | **Có** | Không | `pgdata` | Không |
-| redis | `redis:7-alpine` | Không (chỉ pub/sub) | Không | Không | Không |
-| rabbitmq | `rabbitmq:3-management-alpine` | **Có** (queue durable) | Không (UI 15672 chỉ dev) | `mqdata` | Không (cluster: sau Tết) |
+| Service        | Image gốc                      | Stateful?              | Public port?             | Volume?   | Scale > 1?               |
+| -------------- | ------------------------------ | ---------------------- | ------------------------ | --------- | ------------------------ |
+| nginx          | `nginx:alpine`                 | Không                  | **Có** 80/443            | cert (W6) | 1 (cổng vào)             |
+| web            | build → `nginx:alpine`         | Không                  | Không                    | Không     | Có                       |
+| order-api      | `node:22-alpine`               | Không                  | Không                    | Không     | Có                       |
+| kitchen-worker | `node:22-alpine`               | Không                  | Không                    | Không     | **Có** (chia ticket)     |
+| realtime-gw    | `node:22-alpine`               | Không (kết nối WS tạm) | Không                    | Không     | Có, nhờ Redis pub/sub    |
+| postgres       | `postgres:16-alpine`           | **Có**                 | Không                    | `pgdata`  | Không                    |
+| redis          | `redis:7-alpine`               | Không (chỉ pub/sub)    | Không                    | Không     | Không                    |
+| rabbitmq       | `rabbitmq:3-management-alpine` | **Có** (queue durable) | Không (UI 15672 chỉ dev) | `mqdata`  | Không (cluster: sau Tết) |
 
 Chỉ **nginx** public port. Các service khác nói chuyện qua network nội bộ của Docker.
 

@@ -67,3 +67,4 @@
   - Seed `INSERT ... SELECT ... JOIN` không giữ thứ tự → id món xáo. Sửa: thêm cột `ord` + `ORDER BY`. Phải xoá volume để seed chạy lại (đúng bài D3).
   - `curl.exe` trên Git Bash gửi tiếng Việt sai mã (ANSI) → "ít hành" thành "�t h�nh". Sửa: chạy curl trong container `curlimages/curl`.
 - Ghi nhớ: app trong container phải listen `0.0.0.0`; `localhost` chỉ là loopback của riêng container đó.
+- Code review sửa: ROLLBACK lỗi không che lỗi gốc + `release(err)` huỷ client hỏng; `pool.on("error")` chống crash khi DB restart; `menuItemId` giới hạn int4 (trước: 3 tỷ → 500, nay 400); 5xx trả `{"error":"Internal Server Error"}` không lộ text pg; `@types/node` ^22 khớp runtime. Test: tắt DB → 500 sạch, API vẫn sống, DB lên lại → 200.

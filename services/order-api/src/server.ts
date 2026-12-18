@@ -6,6 +6,19 @@ import pg from "pg";
 const pool = new pg.Pool();
 const app = Fastify({ logger: true });
 
+// Kết nối rảnh bị DB cắt (restart DB) → pg phát "error"; không có listener là process chết
+pool.on("error", (err) => app.log.error(err, "pg idle client error"));
+
+// 5xx: log đầy đủ, nhưng không trả text lỗi pg (tên bảng/constraint) ra client
+app.setErrorHandler((err: Error & { statusCode?: number }, req, reply) => {
+  const status = err.statusCode ?? 500;
+  if (status >= 500) {
+    req.log.error(err);
+    return reply.code(status).send({ error: "Internal Server Error" });
+  }
+  return reply.code(status).send({ error: err.message });
+});
+
 const httpError = (statusCode: number, message: string) =>
   Object.assign(new Error(message), { statusCode });
 
@@ -67,7 +80,7 @@ const orderSchema = {
           required: ["menuItemId", "qty"],
           additionalProperties: false,
           properties: {
-            menuItemId: { type: "integer" },
+            menuItemId: { type: "integer", minimum: 1, maximum: 2147483647 },
             qty: { type: "integer", minimum: 1, maximum: 50 },
             note: { type: "string", maxLength: 200 },
           },
@@ -83,11 +96,12 @@ app.post<{ Body: OrderBody }>(
   { schema: orderSchema },
   async (req, reply) => {
     const { qrToken, items } = req.body;
-    const db = await pool.connect();
+    const client = await pool.connect();
+    let releaseErr: Error | undefined;
     try {
-      await db.query("BEGIN");
+      await client.query("BEGIN");
 
-      const session = await db.query(
+      const session = await client.query(
         `SELECT id FROM table_sessions WHERE qr_token = $1 AND closed_at IS NULL`,
         [qrToken],
       );
@@ -95,7 +109,7 @@ app.post<{ Body: OrderBody }>(
         throw httpError(404, "QR không hợp lệ hoặc bàn đã đóng");
 
       // 1 order / lượt khách: 2 điện thoại cùng bàn → cùng 1 order (ON CONFLICT khoá dòng tới COMMIT)
-      const order = await db.query(
+      const order = await client.query(
         `INSERT INTO orders (session_id) VALUES ($1)
          ON CONFLICT (session_id) DO UPDATE SET session_id = EXCLUDED.session_id
          RETURNING id, status`,
@@ -106,7 +120,7 @@ app.post<{ Body: OrderBody }>(
 
       // FOR SHARE: bếp không đổi is_available của món này giữa chừng transaction
       const ids = [...new Set(items.map((i) => i.menuItemId))];
-      const menu = await db.query(
+      const menu = await client.query(
         `SELECT id, name, price, station_id, is_available
            FROM menu_items WHERE id = ANY($1::int[]) FOR SHARE`,
         [ids],
@@ -124,7 +138,7 @@ app.post<{ Body: OrderBody }>(
 
       // 1 ticket cho mỗi trạm có món trong lần gửi này
       const stationIds = [...new Set(menu.rows.map((m) => m.station_id))];
-      const tickets = await db.query(
+      const tickets = await client.query(
         `INSERT INTO tickets (order_id, station_id)
          SELECT $1, unnest($2::smallint[])
          RETURNING id, station_id`,
@@ -136,18 +150,18 @@ app.post<{ Body: OrderBody }>(
 
       const created = [];
       for (const item of items) {
-        const m = byId.get(item.menuItemId);
-        const { rows } = await db.query(
+        const menuItem = byId.get(item.menuItemId);
+        const { rows } = await client.query(
           `INSERT INTO order_items
              (order_id, menu_item_id, ticket_id, name_snapshot, unit_price, qty, note, status)
            VALUES ($1, $2, $3, $4, $5, $6, $7, 'SENT')
            RETURNING id, name_snapshot AS name, unit_price, qty, note, status`,
           [
             orderId,
-            m.id,
-            ticketByStation.get(m.station_id),
-            m.name,
-            m.price,
+            menuItem.id,
+            ticketByStation.get(menuItem.station_id),
+            menuItem.name,
+            menuItem.price,
             item.qty,
             item.note ?? null,
           ],
@@ -155,13 +169,17 @@ app.post<{ Body: OrderBody }>(
         created.push(rows[0]);
       }
 
-      await db.query("COMMIT");
+      await client.query("COMMIT");
       return reply.code(201).send({ orderId, items: created });
     } catch (e) {
-      await db.query("ROLLBACK");
+      // Kết nối đứt thì ROLLBACK cũng lỗi: nuốt lỗi đó để giữ lỗi gốc,
+      // và release(err) để pool huỷ client hỏng thay vì cho mượn lại
+      await client.query("ROLLBACK").catch((rbErr: Error) => {
+        releaseErr = rbErr;
+      });
       throw e;
     } finally {
-      db.release();
+      client.release(releaseErr);
     }
   },
 );
