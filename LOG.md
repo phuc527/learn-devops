@@ -22,3 +22,28 @@
 - Kết quả: image 10 layer, 1 layer = 304MB (build Postgres); container chỉ thêm 20.5kB. Trong container `postgres` là PID 1, trên VM là PID 816. `memory.max` = 256MB, `cpu.max` = 50000/100000.
 - Bài học: Postgres image khai báo `VOLUME /var/lib/postgresql/data` → data nằm ở volume ẩn danh, không ở layer container. `docker rm` + `run` lại = DB trống, volume cũ mồ côi. → D3 dùng named volume.
 - Bẫy: `pg_isready` báo sẵn sàng sớm trong lần khởi tạo đầu (server tạm để chạy init rồi restart) → thêm `sleep 2` hoặc healthcheck đúng.
+
+## D3 · 20/12/2026 — Volume & dữ liệu
+- Làm: `db/init/02_seed.sql` (3 trạm, 20 món, 10 bàn). Chạy DB với named volume + bind mount init:
+  ```bash
+  export MSYS_NO_PATHCONV=1
+  docker run -d --name bep-db \
+    -e POSTGRES_USER=bep -e POSTGRES_PASSWORD=bep_dev -e POSTGRES_DB=beporder \
+    -v bep-pgdata:/var/lib/postgresql/data \
+    -v "$(pwd -W)/db/init:/docker-entrypoint-initdb.d:ro" \
+    postgres:16-alpine
+  ```
+- Kết quả: lần 1 chạy `01_schema.sql`, `02_seed.sql` → 20 món. `docker rm -f` + run lại → log "Skipping initialization", vẫn 20 món, "Phở gà hết món" vẫn còn.
+- Backup/restore volume bằng container tạm:
+  ```bash
+  docker stop bep-db
+  docker run --rm -v bep-pgdata:/data:ro -v "$(pwd -W)/backups:/backup" alpine tar czf /backup/pgdata-d3.tgz -C /data .
+  docker start bep-db
+  docker volume create bep-pgdata-restore
+  docker run --rm -v bep-pgdata-restore:/data -v "$(pwd -W)/backups:/backup:ro" alpine tar xzf /backup/pgdata-d3.tgz -C /data
+  ```
+  → DB thứ 2 từ bản restore: 20 món, Phở gà vẫn hết.
+- Bài học:
+  - Init scripts **chỉ chạy khi data dir trống**. Sửa `02_seed.sql` sau đó không có tác dụng → phải xoá volume hoặc dùng migration (D12).
+  - Named volume cho data DB; bind mount cho file mình viết (init SQL, config), thêm `:ro`.
+  - Backup kiểu tar volume phải **dừng DB** trước (file đang ghi dở = backup hỏng). Chạy không dừng → dùng `pg_dump` (D26).

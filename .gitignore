@@ -4,3 +4,4 @@ dist/
 *.log
 .terraform/
 *.tfstate*
+backups/
