@@ -1,0 +1,7 @@
+# Không gửi vào build context: thứ sẽ được build lại trong image, hoặc không được lọt vào image
+node_modules
+dist
+Dockerfile
+.dockerignore
+.env*
+*.log

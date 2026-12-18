@@ -5,3 +5,4 @@ dist/
 .terraform/
 *.tfstate*
 backups/
+.env.prod

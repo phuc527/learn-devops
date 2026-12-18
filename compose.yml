@@ -1,0 +1,135 @@
+# BepOrder — 1 file cho dev, CI và prod.
+#   dev/CI : docker compose up -d --build --wait          (build từ source, image tên bep/<svc>:dev)
+#   prod   : REGISTRY=ghcr.io/... TAG=main docker compose pull && up -d --no-build
+# Chỉ web publish port ra ngoài; mọi service khác nói chuyện qua network nội bộ "default".
+name: bep-order
+
+x-app: &app
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" } # log không được làm đầy đĩa
+
+x-backend-env: &backend-env
+  REDIS_URL: redis://redis:6379
+  AMQP_URL: amqp://bep:${MQ_PASSWORD:-bep_dev}@rabbitmq
+
+services:
+  postgres:
+    <<: *app
+    image: ${REGISTRY:-bep}/db:${TAG:-dev}
+    build: db
+    environment:
+      POSTGRES_USER: bep
+      POSTGRES_PASSWORD: ${PGPASSWORD:-bep_dev}
+      POSTGRES_DB: beporder
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # -h 127.0.0.1: lúc init, Postgres tạm chỉ nghe unix socket → không báo "sẵn sàng" quá sớm
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U bep -d beporder"]
+      interval: 3s
+      retries: 30
+
+  rabbitmq:
+    <<: *app
+    image: rabbitmq:3-management-alpine
+    # Dữ liệu RabbitMQ lưu theo tên node (rabbit@<hostname>): cố định hostname để queue sống qua recreate
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: bep
+      RABBITMQ_DEFAULT_PASS: ${MQ_PASSWORD:-bep_dev}
+    volumes:
+      - mqdata:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      retries: 30
+
+  redis:
+    <<: *app
+    image: redis:7-alpine # chỉ dùng pub/sub, không cần volume
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+
+  order-api:
+    <<: *app
+    image: ${REGISTRY:-bep}/order-api:${TAG:-dev}
+    build: { context: services/order-api, dockerfile: ../node.Dockerfile }
+    environment:
+      <<: *backend-env
+      PGHOST: postgres
+      PGUSER: bep
+      PGPASSWORD: ${PGPASSWORD:-bep_dev}
+      PGDATABASE: beporder
+      MANAGER_PIN: ${MANAGER_PIN:-1234}
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      retries: 20
+
+  kitchen-worker:
+    <<: *app
+    image: ${REGISTRY:-bep}/kitchen-worker:${TAG:-dev}
+    build: { context: services/kitchen-worker, dockerfile: ../node.Dockerfile }
+    environment: *backend-env
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  realtime-gw:
+    <<: *app
+    image: ${REGISTRY:-bep}/realtime-gw:${TAG:-dev}
+    build: { context: services/realtime-gw, dockerfile: ../node.Dockerfile }
+    environment: *backend-env
+    depends_on:
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      retries: 20
+
+  web:
+    <<: *app
+    image: ${REGISTRY:-bep}/web:${TAG:-dev}
+    build: web
+    ports:
+      - "${WEB_PORT:-8080}:8080"
+    depends_on:
+      order-api: { condition: service_healthy }
+      realtime-gw: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      retries: 20
+
+  # ---- Giám sát: docker compose --profile monitoring up -d ----
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    profiles: [monitoring]
+    volumes:
+      - ./infra/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    profiles: [monitoring]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./infra/monitoring/grafana:/etc/grafana/provisioning:ro
+    ports:
+      - "127.0.0.1:3001:3000"
+    depends_on: [prometheus]
+
+volumes:
+  pgdata:
+  mqdata:

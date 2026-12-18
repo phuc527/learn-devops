@@ -1,0 +1,50 @@
+# CI/CD: mỗi PR và mỗi push main → build → chạy cả stack → E2E. Push main → đẩy image lên GHCR.
+name: ci
+on:
+  push: { branches: [main] }
+  pull_request:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-test-push:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Registry (GHCR yêu cầu tên viết thường)
+        run: echo "REGISTRY=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
+      - name: Build image
+        run: docker compose build
+
+      - name: Chạy cả stack
+        run: docker compose up -d --wait
+
+      - name: E2E core flow
+        run: docker run --rm --network bep-order_default -v "$PWD/tests:/tests:ro" node:22-alpine node /tests/e2e.mjs
+
+      - name: Log khi lỗi
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Đăng nhập GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push image (tag = commit sha + main)
+        if: github.event_name == 'push'
+        run: |
+          docker compose push
+          for svc in db order-api kitchen-worker realtime-gw web; do
+            docker tag "$REGISTRY/$svc:$TAG" "$REGISTRY/$svc:main"
+            docker push "$REGISTRY/$svc:main"
+          done

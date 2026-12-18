@@ -1,0 +1,30 @@
+# "VPS" giả lập: prod-server là 1 Docker engine riêng (dind), deployer tự kéo image mới (pull-based CD).
+#   docker compose -f infra/prod/compose.server.yml up -d   → mở http://localhost:8090
+name: bep-prod-host
+services:
+  prod-server:
+    image: docker:27-dind
+    privileged: true
+    environment:
+      DOCKER_TLS_CERTDIR: "" # 2375 không TLS: chỉ dùng trong network nội bộ này
+    ports:
+      - "8090:8080" # web của BepOrder bên trong prod-server
+    volumes:
+      - prod-docker:/var/lib/docker
+
+  deployer:
+    image: docker:27-cli
+    environment:
+      DOCKER_HOST: tcp://prod-server:2375
+      INTERVAL: "30"
+    working_dir: /deploy
+    volumes:
+      - ../../compose.yml:/deploy/compose.yml:ro
+      - ./.env.prod:/deploy/.env:ro
+      - ./deploy-loop.sh:/deploy/deploy-loop.sh:ro
+    command: sh /deploy/deploy-loop.sh
+    depends_on: [prod-server]
+    restart: unless-stopped
+
+volumes:
+  prod-docker:

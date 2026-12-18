@@ -1,0 +1,48 @@
+{
+  "uid": "beporder",
+  "title": "BepOrder — Bếp hôm nay",
+  "schemaVersion": 39,
+  "refresh": "10s",
+  "time": { "from": "now-30m", "to": "now" },
+  "panels": [
+    {
+      "type": "stat",
+      "title": "Lượt gửi món (từ lúc API chạy)",
+      "gridPos": { "x": 0, "y": 0, "w": 8, "h": 6 },
+      "datasource": { "type": "prometheus", "uid": "prom" },
+      "targets": [{ "refId": "A", "expr": "sum(beporder_orders_submitted_total)" }]
+    },
+    {
+      "type": "stat",
+      "title": "Thời gian ra món p95 (giây)",
+      "gridPos": { "x": 8, "y": 0, "w": 8, "h": 6 },
+      "datasource": { "type": "prometheus", "uid": "prom" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum(rate(beporder_ticket_ready_seconds_bucket[15m])) by (le))"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "order-api đang chạy",
+      "gridPos": { "x": 16, "y": 0, "w": 8, "h": 6 },
+      "datasource": { "type": "prometheus", "uid": "prom" },
+      "targets": [{ "refId": "A", "expr": "up{job=\"order-api\"}" }]
+    },
+    {
+      "type": "timeseries",
+      "title": "Chuyển trạng thái món / phút",
+      "gridPos": { "x": 0, "y": 6, "w": 24, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prom" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (action) (rate(beporder_item_transitions_total[1m])) * 60",
+          "legendFormat": "{{action}}"
+        }
+      ]
+    }
+  ]
+}
