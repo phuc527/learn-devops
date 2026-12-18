@@ -47,3 +47,23 @@
   - Init scripts **chỉ chạy khi data dir trống**. Sửa `02_seed.sql` sau đó không có tác dụng → phải xoá volume hoặc dùng migration (D12).
   - Named volume cho data DB; bind mount cho file mình viết (init SQL, config), thêm `:ro`.
   - Backup kiểu tar volume phải **dừng DB** trước (file đang ghi dở = backup hỏng). Chạy không dừng → dùng `pg_dump` (D26).
+
+## D4 · 21/12/2026 — order-api v0
+- Làm: `services/order-api` (Fastify + pg + TypeScript): `GET /healthz`, `GET /menu`, `POST /tables/:code/sessions`, `POST /orders`. Node chạy trong container, không cài lên máy:
+  ```bash
+  export MSYS_NO_PATHCONV=1
+  # cài deps bằng container tạm
+  docker run --rm -v "$(pwd -W)/services/order-api:/app" -w /app node:22-alpine npm install
+  # network chung để gọi nhau bằng tên
+  docker network create bep-net && docker network connect bep-net bep-db
+  docker run -d --name order-api --network bep-net -p 3000:3000 \
+    -e PGHOST=bep-db -e PGUSER=bep -e PGPASSWORD=bep_dev -e PGDATABASE=beporder \
+    -v "$(pwd -W)/services/order-api:/app" -w /app node:22-alpine npm run dev
+  # test từ trong network
+  docker run --rm --network bep-net curlimages/curl -s http://order-api:3000/menu
+  ```
+- Kết quả: mở bàn 201 / mở lại 409; đặt món 201, gọi thêm → cùng orderId; hết món 409 (rollback, không sinh ticket); qty=0 → 400; QR giả → 404. DB: hot 2 ticket, cold 1, bar 1.
+- Bug bắt được:
+  - Seed `INSERT ... SELECT ... JOIN` không giữ thứ tự → id món xáo. Sửa: thêm cột `ord` + `ORDER BY`. Phải xoá volume để seed chạy lại (đúng bài D3).
+  - `curl.exe` trên Git Bash gửi tiếng Việt sai mã (ANSI) → "ít hành" thành "�t h�nh". Sửa: chạy curl trong container `curlimages/curl`.
+- Ghi nhớ: app trong container phải listen `0.0.0.0`; `localhost` chỉ là loopback của riêng container đó.
